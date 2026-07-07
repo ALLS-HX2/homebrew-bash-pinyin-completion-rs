@@ -1,0 +1,144 @@
+name: Build bottles
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - Formula/bash-pinyin-completion-rs.rb
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bottles-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  metadata:
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Add bottles for ')
+    runs-on: ubuntu-latest
+    outputs:
+      formula: ${{ steps.meta.outputs.formula }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      root_url: ${{ steps.meta.outputs.root_url }}
+      tap: ${{ steps.meta.outputs.tap }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: meta
+        shell: bash
+        run: |
+          formula="bash-pinyin-completion-rs"
+          version="$(ruby -e 'tag = File.read("Formula/bash-pinyin-completion-rs.rb")[/^\s*tag:\s+"([^"]+)"/, 1]; abort "missing formula tag" unless tag; puts tag.sub(/\Av/, "")')"
+          release_tag="${formula}-v${version}"
+          root_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${release_tag}"
+
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          tap_repo="${repo#homebrew-}"
+          tap="$(printf '%s/%s' "$owner" "$tap_repo" | tr '[:upper:]' '[:lower:]')"
+
+          {
+            echo "formula=${formula}"
+            echo "version=${version}"
+            echo "release_tag=${release_tag}"
+            echo "root_url=${root_url}"
+            echo "tap=${tap}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: metadata
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-15-intel
+          - macos-15
+    runs-on: ${{ matrix.os }}
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      FORMULA: ${{ needs.metadata.outputs.formula }}
+      ROOT_URL: ${{ needs.metadata.outputs.root_url }}
+      TAP: ${{ needs.metadata.outputs.tap }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tap local checkout
+        run: brew tap "$TAP" "$GITHUB_WORKSPACE"
+
+      - name: Build bottle
+        run: |
+          brew install --build-bottle "$TAP/$FORMULA"
+          brew test "$TAP/$FORMULA"
+          brew bottle --json --root-url="$ROOT_URL" "$TAP/$FORMULA"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bottles-${{ matrix.os }}
+          path: |
+            *.bottle*.json
+            *.bottle*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs:
+      - metadata
+      - build
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FORMULA: ${{ needs.metadata.outputs.formula }}
+      RELEASE_TAG: ${{ needs.metadata.outputs.release_tag }}
+      ROOT_URL: ${{ needs.metadata.outputs.root_url }}
+      TAP: ${{ needs.metadata.outputs.tap }}
+      VERSION: ${{ needs.metadata.outputs.version }}
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: bottles
+          pattern: bottles-*
+          merge-multiple: true
+
+      - name: Publish release assets
+        shell: bash
+        run: |
+          notes="Binary Homebrew bottles for ${FORMULA} ${VERSION}."
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "$notes"
+          else
+            gh release create "$RELEASE_TAG" --title "$RELEASE_TAG" --notes "$notes"
+          fi
+
+          gh release upload "$RELEASE_TAG" bottles/*.bottle*.tar.gz --clobber
+
+      - name: Merge bottle block
+        shell: bash
+        run: |
+          brew tap "$TAP" "$GITHUB_WORKSPACE"
+          brew bottle --merge --write --no-commit --root-url="$ROOT_URL" bottles/*.bottle*.json
+          tap_path="$(brew --repo "$TAP")"
+          cp "${tap_path}/Formula/${FORMULA}.rb" "Formula/${FORMULA}.rb"
+
+      - name: Commit bottle block
+        shell: bash
+        run: |
+          if git diff --quiet -- Formula/bash-pinyin-completion-rs.rb; then
+            echo "Bottle block is already up to date."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/bash-pinyin-completion-rs.rb
+          git commit -m "Add bottles for ${FORMULA} v${VERSION}"
+          git pull --rebase
+          git push
