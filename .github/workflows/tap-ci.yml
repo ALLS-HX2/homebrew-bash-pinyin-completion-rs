@@ -1,0 +1,51 @@
+name: Tap CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - Formula/**
+      - scripts/**
+      - .github/workflows/tap-ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    env:
+      FORMULA: bash-pinyin-completion-rs
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check scripts
+        run: |
+          ruby -c scripts/update-formula.rb
+          ruby -c scripts/prepare-release-assets.rb
+
+      - name: Tap local checkout
+        shell: bash
+        run: |
+          owner="${GITHUB_REPOSITORY%%/*}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          tap_repo="${repo#homebrew-}"
+          tap="$(printf '%s/%s' "$owner" "$tap_repo" | tr '[:upper:]' '[:lower:]')"
+
+          echo "TAP=${tap}" >> "$GITHUB_ENV"
+          brew tap "$tap" "$GITHUB_WORKSPACE"
+          brew trust --tap "$tap"
+
+      - name: Audit formula
+        run: brew audit --formula --strict "$TAP/$FORMULA"
+
+      - name: Build from source
+        run: brew install --build-from-source "$TAP/$FORMULA"
+
+      - name: Test formula
+        run: brew test "$TAP/$FORMULA"
