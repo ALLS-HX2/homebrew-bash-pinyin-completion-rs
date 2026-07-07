@@ -10,6 +10,13 @@ class BashPinyinCompletionRs < Formula
   license "GPL-3.0-only"
   head "https://github.com/AOSC-Dev/bash-pinyin-completion-rs.git", branch: "main"
 
+  bottle do
+    root_url "https://github.com/ALLS-HX2/homebrew-bash-pinyin-completion-rs/releases/download/bash-pinyin-completion-rs-v1.0.4"
+    rebuild 1
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "dbb9ab68480b91b147923d86e70680feea68d0af0296c974744a1ed835031743"
+    sha256 cellar: :any_skip_relocation, sequoia:       "759eeb46d445ca7c91a58f791e6853ed74742d2a4d34af4eaef2af783926f45c"
+  end
+
   depends_on "rust" => :build
   depends_on "bash-completion@2"
 
